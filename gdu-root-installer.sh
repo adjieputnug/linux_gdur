@@ -5,8 +5,9 @@ set -euo pipefail
 SCRIPT_NAME="$(basename "$0")"
 DESKTOP_DIR="$HOME/.local/share/applications"
 DESKTOP_FILE="$DESKTOP_DIR/gdu-root.desktop"
-BASHRC_FILE="$HOME/.bashrc"
-GDU_IGNORE="/proc,/sys,/dev,/run,/sysroot"
+SHELL_RC_FILES=("$HOME/.bashrc" "$HOME/.zshrc")
+GDU_IGNORE="/proc,/sys,/dev,/run"
+[[ -d /sysroot ]] && GDU_IGNORE="$GDU_IGNORE,/sysroot"
 
 # --- Fungsi Logging ---
 info()  { echo -e "\e[1;34m[INFO]\e[0m  $*"; }
@@ -59,8 +60,14 @@ do_install() {
         elif command -v dnf &>/dev/null; then
             info "Menginstal dependensi via dnf..."
             sudo dnf install -y "${missing_deps[@]}" procps-ng file
+        elif command -v pacman &>/dev/null; then
+            info "Menginstal dependensi via pacman..."
+            sudo pacman -Sy --noconfirm "${missing_deps[@]}" base-devel procps-ng file
+        elif command -v zypper &>/dev/null; then
+            info "Menginstal dependensi via zypper..."
+            sudo zypper install -y "${missing_deps[@]}" gcc make procps file
         elif command -v rpm-ostree &>/dev/null; then
-            error "Dependensi (${missing_deps[*]}) tidak ditemukan di sistem OSTree/Bazzite. Pasang terlebih dahulu via rpm-ostree."
+            error "Dependensi (${missing_deps[*]}) tidak ditemukan di sistem OSTree / Immutable Linux. Pasang terlebih dahulu via rpm-ostree."
         else
             error "Silakan instal dependensi berikut secara manual terlebih dahulu: ${missing_deps[*]}"
         fi
@@ -85,10 +92,14 @@ do_install() {
     # Muat environment Homebrew ke sesi skrip saat ini
     eval "$("$brew_bin" shellenv)"
 
-    # Pastikan Homebrew terdaftar permanen di ~/.bashrc jika tidak dikelola sistem
-    if [[ ! -f /etc/profile.d/brew.sh ]] && [[ -f "$BASHRC_FILE" ]] && ! grep -q "brew shellenv" "$BASHRC_FILE"; then
-        info "Menambahkan PATH Homebrew ke $BASHRC_FILE..."
-        echo 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"' >> "$BASHRC_FILE"
+    # Pastikan Homebrew terdaftar permanen di shell rc (~/.bashrc / ~/.zshrc) jika tidak dikelola sistem
+    if [[ ! -f /etc/profile.d/brew.sh ]]; then
+        for rc_file in "${SHELL_RC_FILES[@]}"; do
+            if [[ -f "$rc_file" ]] && ! grep -q "brew shellenv" "$rc_file"; then
+                info "Menambahkan PATH Homebrew ke $rc_file..."
+                echo 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"' >> "$rc_file"
+            fi
+        done
     fi
 
     # 3. Pengecekan & Instalasi gdu
@@ -132,22 +143,24 @@ EOF
         warn "Perintah 'update-desktop-database' tidak ditemukan; shortcut mungkin baru muncul setelah re-login."
     fi
 
-    # 5. Menambahkan Alias Terminal (gdur) secara idempotent
+    # 5. Menambahkan Alias Terminal (gdur) secara idempotent ke ~/.bashrc dan ~/.zshrc
     local alias_line="alias gdur=\"sudo $gdu_bin -i $GDU_IGNORE /\""
-    if [[ -f "$BASHRC_FILE" ]]; then
-        if grep -q "^alias gdur=" "$BASHRC_FILE"; then
-            sed -i "s|^alias gdur=.*|$alias_line|" "$BASHRC_FILE"
-            ok "Alias 'gdur' di $BASHRC_FILE diperbarui."
-        else
-            echo "$alias_line" >> "$BASHRC_FILE"
-            ok "Alias 'gdur' ditambahkan ke $BASHRC_FILE."
+    for rc_file in "${SHELL_RC_FILES[@]}"; do
+        if [[ -f "$rc_file" ]]; then
+            if grep -q "^alias gdur=" "$rc_file"; then
+                sed -i "s|^alias gdur=.*|$alias_line|" "$rc_file"
+                ok "Alias 'gdur' di $rc_file diperbarui."
+            else
+                echo "$alias_line" >> "$rc_file"
+                ok "Alias 'gdur' ditambahkan ke $rc_file."
+            fi
         fi
-    fi
+    done
 
     echo ""
     ok "Instalasi selesai!"
-    echo "   - Akses GUI/Menu : Buka Start Menu lalu cari 'GDU Disk Analyzer (Root)'"
-    echo "   - Akses Terminal : Jalankan 'source ~/.bashrc' lalu ketik 'gdur'"
+    echo "   - Akses GUI/Menu : Buka Start Menu / Application Launcher lalu cari 'GDU Disk Analyzer (Root)'"
+    echo "   - Akses Terminal : Jalankan 'source ~/.bashrc' (atau 'source ~/.zshrc' untuk Zsh) lalu ketik 'gdur'"
 }
 
 do_uninstall() {
@@ -166,13 +179,15 @@ do_uninstall() {
         info "Shortcut Start Menu tidak ditemukan, dilewati."
     fi
 
-    # 2. Hapus Alias Terminal (gdur) dari ~/.bashrc
-    if [[ -f "$BASHRC_FILE" ]] && grep -q "^alias gdur=" "$BASHRC_FILE"; then
-        sed -i '/^alias gdur=/d' "$BASHRC_FILE"
-        ok "Alias 'gdur' dihapus dari $BASHRC_FILE."
-    else
-        info "Alias 'gdur' tidak ditemukan di $BASHRC_FILE, dilewati."
-    fi
+    # 2. Hapus Alias Terminal (gdur) dari ~/.bashrc dan ~/.zshrc
+    for rc_file in "${SHELL_RC_FILES[@]}"; do
+        if [[ -f "$rc_file" ]] && grep -q "^alias gdur=" "$rc_file"; then
+            sed -i '/^alias gdur=/d' "$rc_file"
+            ok "Alias 'gdur' dihapus dari $rc_file."
+        else
+            info "Alias 'gdur' tidak ditemukan di $rc_file, dilewati."
+        fi
+    done
 
     # 3. Uninstall paket gdu dari Homebrew
     local brew_bin
@@ -193,7 +208,7 @@ do_uninstall() {
 
     echo ""
     ok "Uninstall selesai!"
-    echo "   - Jalankan 'unalias gdur 2>/dev/null; source ~/.bashrc' untuk membersihkan sesi terminal saat ini."
+    echo "   - Jalankan 'unalias gdur 2>/dev/null; source ~/.bashrc' (atau '~/.zshrc' untuk Zsh) untuk membersihkan sesi terminal saat ini."
     echo "   - Catatan: Homebrew tidak ikut dihapus agar paket lain yang terpasang di Homebrew tetap aman."
 }
 
